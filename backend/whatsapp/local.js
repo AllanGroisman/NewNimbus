@@ -885,7 +885,13 @@ async function _openSocket(userId, numberId, k, opts = {}) {
         if (session.sock !== sock || !session.socketAlive || session.migrating) return;
         const appKey = require("./app-state-key");
         try {
-          if (!sock.authState?.creds?.myAppStateKeyId || await appKey.hasAppStateKey(sock)) return;
+          if (await appKey.hasAppStateKey(sock)) return;
+          // Sem id nenhum nas creds: descobre pelo resync qual chave falta e pede.
+          if (!sock.authState?.creds?.myAppStateKeyId) {
+            const ok = await appKey.recoverAppStateKey(session);
+            console.warn(`[whatsapp] chave de app state (sem id) em ${userId}/${numberId}: ${ok ? "recebida do celular" : "celular não respondeu — a limpeza de conversas não vai funcionar até reconectar"}`);
+            return;
+          }
           if (await appKey.requestAppStateKey(session)) {
             console.warn(`[whatsapp] chave de app state ausente em ${userId}/${numberId} — pedida ao celular`);
           }

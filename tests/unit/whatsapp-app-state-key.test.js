@@ -31,6 +31,7 @@ function fakeSession({ keyId = "AAAAAFGn", stored = false } = {}) {
 describe("isMissingKeyError", () => {
   it("reconhece o Boom do Baileys e mais nada", () => {
     expect(appKey.isMissingKeyError({ data: { isMissingKey: true } })).toBe(true);
+    expect(appKey.isMissingKeyError(new Error("App state key not present!"))).toBe(true);
     expect(appKey.isMissingKeyError(new Error("myAppStateKey"))).toBe(false);
     expect(appKey.isMissingKeyError(undefined)).toBe(false);
   });
@@ -84,5 +85,72 @@ describe("recoverAppStateKey", () => {
     const { session, relayed } = fakeSession({ stored: true });
     expect(await appKey.recoverAppStateKey(session, { waitMs: 50, pollMs: 10 })).toBe(true);
     expect(relayed).toHaveLength(0);
+  });
+});
+
+// Caso "sem id": o celular nunca entregou a chave, creds sem myAppStateKeyId. O
+// resync do Baileys procura no store a chave que o servidor usou — é esse id que
+// pedimos ao celular.
+function noIdSession({ serverKeyId = "AAAAAJx9", respond = true } = {}) {
+  const { session, keys, relayed } = fakeSession({ keyId: undefined });
+  const sock = session.sock;
+  let resyncs = 0;
+  sock.resyncAppState = async () => {
+    resyncs++;
+    await sock.authState.keys.get("app-state-sync-version", ["regular_high"]);
+    await sock.authState.keys.get("app-state-sync-key", [serverKeyId]);
+  };
+  sock.relayMessage = async (jid, msg, opts) => {
+    relayed.push({ jid, msg, opts });
+    if (respond) setTimeout(() => {
+      keys.set(serverKeyId, { keyData: "x" });
+      sock.authState.creds.myAppStateKeyId = serverKeyId;
+    }, 20);
+  };
+  return { session, keys, relayed, resyncs: () => resyncs };
+}
+
+describe("discoverMissingKeyId", () => {
+  it("devolve o id que o resync procurou e não achou, e restaura o get", async () => {
+    const { session } = noIdSession();
+    const get = session.sock.authState.keys.get;
+    expect(await appKey.discoverMissingKeyId(session.sock)).toBe("AAAAAJx9");
+    expect(session.sock.authState.keys.get).toBe(get);
+  });
+
+  it("null quando o resync não procura chave nenhuma", async () => {
+    const { session } = fakeSession({ keyId: undefined });
+    session.sock.resyncAppState = async () => {};
+    expect(await appKey.discoverMissingKeyId(session.sock)).toBe(null);
+  });
+});
+
+describe("requestAppStateKey com keyId", () => {
+  it("usa o id passado mesmo sem id nas creds", async () => {
+    const { session, relayed } = fakeSession({ keyId: undefined });
+    expect(await appKey.requestAppStateKey(session, { keyId: "AAAAAJx9" })).toBe(true);
+    expect(Buffer.from(relayed[0].msg.protocolMessage.appStateSyncKeyRequest.keyIds[0].keyId).toString("base64")).toBe("AAAAAJx9");
+  });
+});
+
+describe("recoverAppStateKey sem id nas creds", () => {
+  it("descobre o id, pede ao celular e espera a chave", async () => {
+    const { session, relayed } = noIdSession();
+    expect(await appKey.recoverAppStateKey(session, { waitMs: 500, pollMs: 10 })).toBe(true);
+    expect(relayed).toHaveLength(1);
+  });
+
+  it("false sem pedir nada quando o servidor não indica a chave", async () => {
+    const { session, relayed } = fakeSession({ keyId: undefined });
+    session.sock.resyncAppState = async () => {};
+    expect(await appKey.recoverAppStateKey(session, { waitMs: 50, pollMs: 10 })).toBe(false);
+    expect(relayed).toHaveLength(0);
+  });
+
+  it("dentro do cooldown não refaz o resync", async () => {
+    const { session, resyncs } = noIdSession({ respond: false });
+    expect(await appKey.recoverAppStateKey(session, { waitMs: 30, pollMs: 10 })).toBe(false);
+    expect(await appKey.recoverAppStateKey(session, { waitMs: 30, pollMs: 10 })).toBe(false);
+    expect(resyncs()).toBe(1);
   });
 });
