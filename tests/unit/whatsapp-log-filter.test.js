@@ -54,6 +54,7 @@ describe("keepLogLine", () => {
     expect(keepLogLine({ level: DEBUG, msg: "message not available in cache" })).toBe(true);
     expect(keepLogLine({ level: DEBUG, msg: "forced new session for retry recp" })).toBe(true);
     expect(keepLogLine({ level: DEBUG, msg: "fetching sessions" })).toBe(true);
+    expect(keepLogLine({ level: INFO, msg: "injecting new app state sync keys" })).toBe(true);
   });
 
   it("barra o debug comum — é ele que afogaria o log", () => {

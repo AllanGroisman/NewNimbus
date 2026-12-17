@@ -82,7 +82,9 @@ function pgAuth() {
 //      o LIDMappingStore assumiu o trabalho que o patch do 6.x fazia no chute.
 //
 // WA_RETRY_DEBUG=0 desliga sem deploy.
-const KEEP_LINES = /retry|fetching sessions|not available|forced new session|sender key|sending message to|lid session|lid mapping/i;
+const KEEP_LINES = /retry|fetching sessions|not available|forced new session|sender key|sending message to|lid session|lid mapping|app state sync key|app state sync with 0 keys/i;
+// Quanto o pareamento espera a chave de app state antes de migrar pro id canônico.
+const CANON_KEY_WAIT_MS = Number(process.env.WA_CANON_KEY_WAIT_MS) || 30 * 1000;
 
 // Separado do destino pra poder ser testado sem montar um pino inteiro
 // (tests/unit/whatsapp-log-filter.test.js). Linha sem `level` numérico passa:
@@ -907,7 +909,21 @@ async function _openSocket(userId, numberId, k, opts = {}) {
       // tempo pro frontend capturar o connected+info (info.phone) sob o id tmp antes.
       const canonicalId = session.info?.phone ? normalizePhone(session.info.phone) : null;
       if (canonicalId && canonicalId !== numberId && !session.migrating) {
-        setTimeout(() => {
+        // Logo depois do pareamento o celular manda a chave de app state (a que o
+        // "Limpar conversa" usa). Fechar o socket tmp antes dela chegar perdia a
+        // chave pra sempre (2026-12-16, ver app-state-key.js) — então espera por
+        // ela, com teto, antes de migrar.
+        setTimeout(async () => {
+          const deadline = Date.now() + CANON_KEY_WAIT_MS;
+          while (!sock.authState?.creds?.myAppStateKeyId && Date.now() < deadline
+            && session.sock === sock && session.socketAlive) {
+            await new Promise(r => setTimeout(r, 1000));
+          }
+          if (!sock.authState?.creds?.myAppStateKeyId) {
+            console.warn(`[whatsapp] ${userId}/${numberId}: celular não mandou a chave de app state em ${CANON_KEY_WAIT_MS / 1000}s após parear`);
+          }
+          // Dá tempo do creds.update/keys chegarem ao banco antes do rename.
+          await new Promise(r => setTimeout(r, 1500));
           canonicalizeSession(userId, numberId, canonicalId).catch(e =>
             console.error(`[whatsapp] canonicalize erro ${userId}/${numberId}: ${e.message}`));
         }, 3000).unref?.();
